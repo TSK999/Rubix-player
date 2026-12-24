@@ -154,7 +154,19 @@ export const useApp = create<AppStore>((set, get) => ({
 }));
 
 export function messageOf(error: unknown): string {
-  return error instanceof Error ? error.message : 'Operation failed. Try again.';
+  if (error instanceof Error && error.message.trim()) return error.message;
+  // Some browser/IPC errors cross realms or are rejected as plain objects.
+  // Never stringify unknown objects: they can contain credentials or tokens.
+  if (typeof error === 'object' && error !== null) {
+    const value = error as Record<string, unknown>;
+    if (typeof value.status === 'number' && Number.isInteger(value.status)) {
+      return `Operation failed (HTTP ${value.status}). Try again.`;
+    }
+    if (typeof value.code === 'string' && /^[a-zA-Z0-9_-]{1,60}$/.test(value.code)) {
+      return `Operation failed (${value.code}). Try again.`;
+    }
+  }
+  return 'Operation failed. Try again.';
 }
 
 export async function refreshLibrary() {
