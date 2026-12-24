@@ -140,12 +140,19 @@ async function accounts(path: 'signin' | 'signup', body: Record<string, string>)
     throw Error('Rubix account service is unreachable. Check your internet connection.');
   }
   const result = await response.json().catch(() => null);
-  if (!response.ok || !result)
-    throw Error(
-      response.status === 401
-        ? 'Rubix sign-in failed. Check your email and password.'
-        : 'Rubix account request failed. Check your details and retry.',
-    );
+  if (!response.ok || !result) {
+    // Surface a useful status without displaying raw server responses or secrets.
+    const status = response.status;
+    const message =
+      status === 401 || status === 403
+        ? 'Rubix sign-in was rejected. Check your credentials and email verification.'
+        : status === 429
+          ? 'Too many sign-in attempts. Wait a little before retrying.'
+          : status >= 500
+            ? 'Rubix account service encountered a server error.'
+            : 'Rubix account request failed.';
+    throw new Error(`${message} (HTTP ${status})`);
+  }
   if (result.session) {
     // Only the SDK owns refresh after this one-time Accounts API session import.
     const { error } = await rubixClient().auth.setSession(result.session);
