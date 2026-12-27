@@ -1,3 +1,4 @@
+mod local_connect;
 mod desktop_library;
 use desktop_library::*;
 mod credentials;
@@ -291,6 +292,7 @@ async fn discord_status(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(local_connect::LocalConnect::default())
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(
@@ -408,6 +410,9 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            local_connect::local_connect_start,
+            local_connect::local_connect_publish,
+            local_connect::local_connect_stop,
             credentials::account_storage,
             library_sync,
             library_status,
@@ -438,6 +443,7 @@ pub fn run() {
         .expect("Rubix Player could not start")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(state) = app.try_state::<local_connect::LocalConnect>() { local_connect::local_connect_stop(state); }
                 if let Some(state) = app.try_state::<Arc<Backend>>() {
                     tauri::async_runtime::block_on(state.discord.shutdown());
                 }

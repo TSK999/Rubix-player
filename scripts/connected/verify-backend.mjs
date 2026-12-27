@@ -18,6 +18,7 @@ create policy launcher_write on realtime.messages for insert to authenticated wi
 insert into auth.users values('${a}'),('${b}');`);
 const policies=(await db.query("select policyname,qual,with_check from pg_policies where policyname like 'launcher_%' order by policyname")).rows;
 await db.exec(await readFile('backend-deployment/migrations/202612110001_player_connected.sql','utf8'));
+await db.exec(await readFile('backend-deployment/migrations/202612250001_player_preferences_conflict_code.sql','utf8'));
 async function user(id,sid){await db.exec('reset role');await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:id,session_id:sid,role:'authenticated'})]);await db.exec('set role authenticated');}
 async function scalar(sql,params=[]){return Object.values((await db.query(sql,params)).rows[0])[0];}
 async function denied(sql,params=[]){let rejected=false;try{await db.query(sql,params);}catch{rejected=true;}assert.ok(rejected,`Expected denial: ${sql}`);checks++;}
@@ -38,9 +39,9 @@ await denied('update public.player_listen_events set track_id=$1 where event_id=
 assert.equal(await scalar('select public.player_claim_scrobble($1,$2,$3,$4)',[session,serverA,'same-track',da]),true);checks++;
 assert.equal(await scalar('select public.player_claim_scrobble($1,$2,$3,$4)',[session,serverA,'same-track',da]),false);checks++;
 assert.equal(await scalar("select public.player_save_preferences(0,'{}'::jsonb)"),1);checks++;
-await denied("select public.player_save_preferences(0,'{}'::jsonb)");
+await assert.rejects(db.query("select public.player_save_preferences(0,'{}'::jsonb)"), {code:"PT409"});checks++;
 assert.equal(await scalar("select public.player_save_preferences(1,'{}'::jsonb)"),2);checks++;
-await denied("select public.player_save_preferences(1,'{}'::jsonb)");
+await assert.rejects(db.query("select public.player_save_preferences(1,'{}'::jsonb)"), {code:"PT409"});checks++;
 for(const extension of ['broadcast','presence']){
   await db.query("select set_config('realtime.topic',$1,false)",[`connect:user:${a}`]);
   await db.query('insert into realtime.messages(extension,topic)values($1,$2)',[extension,`connect:user:${a}`]);

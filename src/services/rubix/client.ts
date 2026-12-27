@@ -14,6 +14,6 @@ export function rubixClient() {
       flowType: 'pkce',
     },
     realtime: { params: { eventsPerSecond: 10 } },
-    global: { headers: { 'X-Client-Info': 'rubix-player/0.5.0' } },
+    global: { headers: { 'X-Client-Info': 'rubix-player/0.5.1' } },
   }));
 }

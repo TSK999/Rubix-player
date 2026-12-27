@@ -6,6 +6,7 @@ export const MAX_CONNECT_BYTES = 240000;
 export const MAX_CONNECT_QUEUE = 2000;
 export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export type Capability =
+  | 'library'
   | 'playback'
   | 'seek'
   | 'volume'
@@ -57,6 +58,7 @@ export interface ConnectState {
   scrobbleStatus: 'pending' | 'submitted' | 'uncertain' | 'ineligible';
 }
 export type CommandType =
+  | 'library_request'
   | 'play'
   | 'pause'
   | 'next'
@@ -230,6 +232,7 @@ export function validPresence(v: unknown): v is DevicePresence {
     v.capabilities.length <= 20 &&
     v.capabilities.every((c) =>
       [
+        'library',
         'playback',
         'seek',
         'volume',
@@ -279,6 +282,17 @@ export function validateCommand(value: unknown, target: string, now = Date.now()
   const p = value.payload;
   let valid = false;
   switch (value.type) {
+    case 'library_request':
+      valid =
+        only(p, ['scope', 'id', 'offset']) &&
+        ['albums', 'artists', 'playlists', 'album', 'artist', 'playlist', 'artwork'].includes(
+          String(p.scope),
+        ) &&
+        (p.id === undefined || (text(p.id, 1024) && !/[:/?#\\]/.test(p.id as string))) &&
+        (p.offset === undefined || (number(p.offset, 0, 100000) && Number.isInteger(p.offset))) &&
+        (!['album', 'artist', 'playlist', 'artwork'].includes(String(p.scope)) ||
+          (typeof p.id === 'string' && p.id.length > 0));
+      break;
     case 'play':
     case 'pause':
     case 'next':

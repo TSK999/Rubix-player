@@ -80,23 +80,26 @@ it('syncs an edit made while a previous preference write is still in flight', as
     value: { audio: { speed: 1.1 } },
   });
 });
-it('retains local audio after a cloud revision conflict and uses the new revision for the next edit', async () => {
-  stop = startPreferenceSync();
-  await vi.advanceTimersByTimeAsync(0);
-  h.rpc.mockResolvedValueOnce({ data: null, error: { code: '40001' } });
-  edit(1.1);
-  await vi.advanceTimersByTimeAsync(30000);
-  h.read.mockResolvedValue({
-    data: { revision: 3, preferences: { audio: { ...h.audio, speed: 1.25 }, customPresets: [] } },
-    error: null,
-  });
-  await vi.advanceTimersByTimeAsync(30000);
-  expect(h.updateAudio).not.toHaveBeenCalled();
-  expect(h.audio.speed).toBe(1.1);
-  edit(1.2);
-  await vi.advanceTimersByTimeAsync(30000);
-  expect(h.rpc.mock.calls[1][1]).toMatchObject({
-    expected_revision: 3,
-    value: { audio: { speed: 1.2 } },
-  });
-});
+it.each(['PT409', '40001'])(
+  'retains local audio after a cloud revision conflict (%s) and uses the new revision for the next edit',
+  async (code) => {
+    stop = startPreferenceSync();
+    await vi.advanceTimersByTimeAsync(0);
+    h.rpc.mockResolvedValueOnce({ data: null, error: { code } });
+    edit(1.1);
+    await vi.advanceTimersByTimeAsync(30000);
+    h.read.mockResolvedValue({
+      data: { revision: 3, preferences: { audio: { ...h.audio, speed: 1.25 }, customPresets: [] } },
+      error: null,
+    });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.updateAudio).not.toHaveBeenCalled();
+    expect(h.audio.speed).toBe(1.1);
+    edit(1.2);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(h.rpc.mock.calls[1][1]).toMatchObject({
+      expected_revision: 3,
+      value: { audio: { speed: 1.2 } },
+    });
+  },
+);

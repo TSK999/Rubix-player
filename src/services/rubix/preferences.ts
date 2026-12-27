@@ -118,7 +118,8 @@ export function startPreferenceSync() {
       });
       if (stamp !== user || stopped) return;
       if (error) {
-        if (error.code === '40001') {
+        // PT409 is the non-retryable conflict code; 40001 is kept for backends not yet updated.
+        if (error.code === 'PT409' || error.code === '40001') {
           dirty = false;
           preserveLocalOnPull = true;
           useApp
