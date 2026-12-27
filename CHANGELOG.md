@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.1 — Public preview
+
+- Recover the December 25 Player integration and preference-conflict corrections into the standalone source.
+- Add authenticated local playback controls and bounded library pages for Launcher; retain standalone Navidrome playback.
+- Align Windows and iOS version numbers, with unsigned native packages built from one source revision.
+- Preserve the existing detailed guide; the preview has separate device and deployment acceptance gates.
+
+See [preview release notes](docs/V0.5.1_PREVIEW.md).
+
 ## 0.5.0 — Connected
 
 - Stream normal iOS playback with AVFoundation, authenticated native cookies, adaptive forward buffering, native PCM equalizer processing and preserved lock-screen/queue controls. Full downloads are now explicit, with progress, cancellation and removal.

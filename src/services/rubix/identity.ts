@@ -13,7 +13,16 @@ export function deviceIdentity() {
   return id;
 }
 export function capabilities(): Capability[] {
-  const base: Capability[] = ['playback', 'seek', 'queue', 'shuffle', 'repeat', 'speed', 'handoff'];
+  const base: Capability[] = [
+    'library',
+    'playback',
+    'seek',
+    'queue',
+    'shuffle',
+    'repeat',
+    'speed',
+    'handoff',
+  ];
   if (platform() !== 'web' || mediaAdapter.processing !== false) base.push('volume', 'eq');
   if (platform() !== 'ios' && mediaAdapter.processing !== false) base.push('reverb');
   return base;

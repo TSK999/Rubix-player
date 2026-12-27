@@ -1,3 +1,5 @@
+import { launcherLibrary } from './launcherLibrary';
+import { startLocalConnect, publishLocal } from './localConnect';
 import { create } from 'zustand';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 import { usePlayback } from '../../stores/playback';
@@ -56,7 +58,7 @@ export const useConnect = create<{
   error: null,
 }));
 let runtime: ConnectRuntime | null = null;
-class ConnectRuntime {
+export class ConnectRuntime {
   private channel: RealtimeChannel | null = null;
   private ledger = new CommandLedger();
   private pending = new Map<
@@ -154,9 +156,25 @@ class ConnectRuntime {
         capabilities: capabilities() as Json,
         last_seen_at: new Date().toISOString(),
       };
-      const { error } = await rubixClient()
+      const existing = await rubixClient()
         .from('player_devices')
-        .upsert(record, { onConflict: 'user_id,device_id' });
+        .select('device_id')
+        .eq('user_id', this.user)
+        .eq('device_id', this.device)
+        .maybeSingle();
+      if (existing.error) throw Error('Player device access could not be checked.');
+      let error = existing.data
+        ? null
+        : (await rubixClient().from('player_devices').insert(record)).error;
+      if (existing.data || error?.code === '23505') {
+        const { user_id: _user, device_id: _device, ...metadata } = record;
+        const result = await rubixClient()
+          .from('player_devices')
+          .update(metadata)
+          .eq('user_id', this.user)
+          .eq('device_id', this.device);
+        error = result.error;
+      }
       if (error) {
         useConnect.setState({
           status: 'deployment-required',
@@ -177,7 +195,10 @@ class ConnectRuntime {
       this.channel
         .on('presence', { event: 'sync' }, () => this.syncPresence())
         .on('broadcast', { event: 'player_command' }, ({ payload }) => {
-          this.processing = this.processing.catch(() => {}).then(() => this.receive(payload));
+          this.processing = this.processing
+            .catch(() => {})
+            .then(() => this.receive(payload))
+            .then(() => undefined);
         })
         .on('broadcast', { event: 'player_ack' }, ({ payload }) => this.ack(payload))
         .on('broadcast', { event: 'player_state' }, ({ payload }) => this.receiveState(payload))
@@ -329,7 +350,7 @@ class ConnectRuntime {
       .catch(() => {});
     return result;
   }
-  private async receive(value: unknown) {
+  async receive(value: unknown, local = false) {
     if (this.stopped) return;
     let command: ConnectCommand;
     try {
@@ -337,14 +358,29 @@ class ConnectRuntime {
     } catch {
       return;
     }
-    if (!useConnect.getState().devices.some((d) => d.deviceId === command.sourceDeviceId)) return;
+    // Presence is advisory, not authorization: a valid private-channel/local command
+    // can arrive before presence sync. Always check both registered devices below.
     const ack = await this.ledger.run(command, async () => {
       try {
         if (command.expiresAt < Date.now()) throw Error('Command expired before execution.');
         const authorized = await this.authorized(command.sourceDeviceId);
         if (!authorized) throw Error('Device has been revoked.');
-        if (command.type === 'state_request') await this.publish(true, true);
-        else if (command.type === 'handoff_prepare') {
+        if (command.type === 'state_request') {
+          /* State is published after its ACK. */
+        } else if (command.type === 'library_request') {
+          const payload = {
+            version: 1,
+            commandId: command.id,
+            sourceDeviceId: this.device,
+            targetDeviceId: command.sourceDeviceId,
+            scope: command.payload.scope,
+            data: await launcherLibrary(command.payload),
+          };
+          if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 240000)
+            throw Error('Library page is too large.');
+          if (local) await publishLocal('player_library', payload);
+          else await this.channel?.send({ type: 'broadcast', event: 'player_library', payload });
+        } else if (command.type === 'handoff_prepare') {
           const state = command.payload.state as ConnectState;
           if (state.deviceId !== command.sourceDeviceId) throw Error('Handoff source mismatch.');
           await verifyDestination(state);
@@ -380,7 +416,6 @@ class ConnectRuntime {
               'Transfer receipt is unavailable. Check the target before resuming the source.',
             );
         } else await applyLocalCommand(command);
-        await this.publish(true);
         return {
           version: 1 as const,
           commandId: command.id,
@@ -401,8 +436,11 @@ class ConnectRuntime {
         };
       }
     });
-    if (!this.stopped)
+    if (!this.stopped && !local)
       await this.channel?.send({ type: 'broadcast', event: 'player_ack', payload: ack });
+    // State broadcasts must not delay an application ACK after execution, especially on local IPC.
+    if (!this.stopped) void this.publish(true, command.type === 'state_request').catch(() => {});
+    return ack;
   }
   private async authorized(source: string) {
     const { data, error } = await rubixClient()
@@ -443,6 +481,7 @@ class ConnectRuntime {
       session: state.playbackSessionId,
       epoch: state.epoch,
     });
+    await publishLocal('player_state', state);
     if (full || queueFingerprint !== this.lastQueueFingerprint) {
       this.lastQueueFingerprint = queueFingerprint;
       await this.channel.send({ type: 'broadcast', event: 'player_state', payload: state });
@@ -546,6 +585,7 @@ export async function revokeDevice(target: string) {
 export function startRubixConnect() {
   let disposed = false,
     release: (() => void) | undefined,
+    releaseLocal: (() => void) | undefined,
     currentUser: string | null = null,
     version = 0;
   let transition = Promise.resolve();
@@ -560,6 +600,8 @@ export function startRubixConnect() {
       .catch(() => {})
       .then(async () => {
         release?.();
+        await releaseLocal?.();
+        releaseLocal = undefined;
         release = undefined;
         await runtime?.stop();
         runtime = null;
@@ -571,6 +613,10 @@ export function startRubixConnect() {
           if (disposed || stamp !== version) return;
           runtime = new ConnectRuntime(session.user.id, session.access_token);
           await runtime.start();
+          const active = runtime;
+          releaseLocal = await startLocalConnect(session.user.id, deviceIdentity(), (value) =>
+            active.receive(value, true),
+          );
         };
         if (platform() === 'web' && navigator.locks) {
           void navigator.locks.request(
@@ -609,6 +655,7 @@ export function startRubixConnect() {
     off();
     window.removeEventListener('rubix:server-link', relink);
     release?.();
+    releaseLocal?.();
     void runtime?.stop();
     runtime = null;
   };

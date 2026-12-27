@@ -1,0 +1,212 @@
+name: Rubix Player public preview
+
+# One explicit release branch; regular development does not publish releases.
+on:
+  push:
+    branches: ['release/v0.5.1-public']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rubix-player-v0.5.1-public
+  cancel-in-progress: false
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - name: Complete validated Windows startup build
+        shell: pwsh
+        run: ./scripts/windows/Build-Startup.ps1
+      - name: Web and iOS frontend isolation checks
+        run: |
+          npm run web:build
+          npm run web:test
+          npm run ios:build
+          python -m unittest discover -s scripts/ios -p "test_*.py"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Rubix-Player-Windows-${{ github.sha }}
+          if-no-files-found: error
+          path: |
+            target/release/build-outputs.json
+            target/release/rubix-player.exe
+            target/release/bundle/nsis/*.exe
+            target/release/bundle/msi/*.msi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Windows-test-diagnostics-${{ github.sha }}
+          if-no-files-found: ignore
+          path: |
+            test-results/
+            playwright-report/
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Formatted-desktop-Rust-${{ github.sha }}
+          path: |
+            crates/rubix-core/src/desktop/
+            crates/rubix-core/src/lib.rs
+            crates/rubix-core/src/diagnostics.rs
+            crates/rubix-core/src/navidrome.rs
+            crates/rubix-core/src/proxy.rs
+            src-tauri/src/desktop_library.rs
+            src-tauri/src/lib.rs
+            src-tauri/src/credentials.rs
+
+  shared-checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      revision: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - id: revision
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.1'
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Shared frontend checks
+        run: |
+          mkdir -p ios-build/reports
+          npm run build
+          npx tsc -p tsconfig.tests.json
+          npx vitest run --reporter=default --reporter=json --outputFile=ios-build/reports/frontend.json
+      - name: Rust core regression suite
+        run: cargo test -p rubix-core --locked --lib 2>&1 | tee ios-build/reports/rust.log
+      - name: Player backend SQL checks
+        run: npm run backend:test
+      - name: Web regression checks
+        run: |
+          npm run web:build
+          node --test --test-reporter=tap server/*.test.mjs 2>&1 | tee ios-build/reports/web.log
+      - name: All desktop Playwright regressions
+        env:
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ios-build/reports/playwright.json
+        run: |
+          npx playwright install --with-deps chromium
+          npx playwright test --reporter=line,json
+      - name: Prepare bundled iOS shell and validate packaging code
+        run: |
+          npm run ios:sync
+          npm run ios:verify
+          python3 -m unittest discover -s scripts/ios -p 'test_*.py' -v
+          node scripts/ios/record-checks.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-shared-checks-${{ steps.revision.outputs.sha }}
+          path: ios-build/reports/
+          if-no-files-found: error
+          retention-days: 14
+
+  device:
+    needs: shared-checks
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      RUBIX_IOS_BUILD_NUMBER: "26122701"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Build exactly the checked revision even if the requested branch moves.
+          ref: ${{ needs.shared-checks.outputs.revision }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-shared-checks-${{ needs.shared-checks.outputs.revision }}
+          path: ios-build/reports
+      - run: npm ci
+      - run: npm run ios:sync
+      - run: npm run ios:verify
+      - name: Test native transport and audio, compile device application and validate unsigned IPA
+        run: python3 scripts/ios/build-device.py
+      - name: Upload validated device artifact and build report
+        uses: actions/upload-artifact@v4
+        with:
+          name: RubixPlayer-iOS-unsigned-${{ github.run_number }}
+          path: |
+            ios-build/*-unsigned.ipa
+            ios-build/*.sha256
+            ios-build/build-report.json
+            ios-build/reports/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain native failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-native-failure-${{ github.run_number }}
+          path: ios-build/reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish-preview:
+    if: github.ref == 'refs/heads/release/v0.5.1-public'
+    needs: [windows, device]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Rubix-Player-Windows-${{ github.sha }}
+          path: release-input/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: RubixPlayer-iOS-unsigned-${{ github.run_number }}
+          path: release-input/ios
+      - name: Validate matching version, checksums and release assets
+        shell: bash
+        run: |
+          python3 scripts/release/prepare-preview.py release-input release-assets
+      - name: Publish only after both native builds pass
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG=v0.5.1-rc.1
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite its files."
+            exit 1
+          fi
+          gh release create "$TAG" release-assets/* --target "$GITHUB_SHA" --title 'Rubix Player 0.5.1 — Public preview' --notes-file docs/V0.5.1_PREVIEW.md --draft --prerelease
+          gh release edit "$TAG" --draft=false
+          gh release view "$TAG" --json url,isPrerelease,isDraft,assets

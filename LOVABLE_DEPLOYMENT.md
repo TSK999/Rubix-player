@@ -1,6 +1,8 @@
 # Lovable deployment — Rubix Player v0.5.0 Connected
 
-**Prepared deployment package. Codex has not deployed this migration or function.**
+**Prepared deployment package. This release does not deploy migrations or functions.**
+
+For 0.5.1, after the base migration, apply [the preference-conflict migration](backend-deployment/migrations/202612250001_player_preferences_conflict_code.sql) only in an authorized deployment. It returns PT409 instead of retryable SQLSTATE 40001 on a revision conflict. The client handles both codes.
 
 Apply to the existing managed project `ogkuwbdziljwbgspwoqp` only. Do not create a new
 Supabase project or a separate authentication system. Music remains self-hosted.
